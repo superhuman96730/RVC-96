@@ -502,6 +502,44 @@ if __name__ == "__main__":
                     self.flag_vc = False
                     stream_latency = -1
 
+        def tune_realtime_params(self, values):
+            """Clamp aggressive realtime settings that cause dropouts on low-VRAM GPUs."""
+            warnings = []
+            gpu_mem = self.config.gpu_mem
+            low_vram = gpu_mem is not None and gpu_mem <= 6
+            if low_vram:
+                if values["block_time"] < 0.3:
+                    values["block_time"] = 0.35
+                    warnings.append(
+                        i18n("采样长度已提升至 0.35s，避免 GTX 1060 等显卡推理超时导致断音")
+                    )
+                if values["extra_time"] < 1.0:
+                    values["extra_time"] = 1.5
+                    warnings.append(
+                        i18n("额外推理时长已提升至 1.5s，改善音高连续性与清晰度")
+                    )
+                if values["index_rate"] > 0.5:
+                    values["index_rate"] = 0.4
+                    warnings.append(
+                        i18n("检索特征占比已降至 0.4，减轻显存与推理压力")
+                    )
+                if values["threhold"] > -55:
+                    values["threhold"] = -60
+                    warnings.append(
+                        i18n("响度阈值已关闭 (-60)，避免轻声被误判为静音而断音")
+                    )
+                if values["harvest"] and torch.cuda.is_available():
+                    values["pm"] = False
+                    values["harvest"] = False
+                    values["crepe"] = False
+                    values["rmvpe"] = True
+                    warnings.append(
+                        i18n("音高算法已切换为 rmvpe，在 GPU 上更清晰稳定")
+                    )
+            if warnings:
+                sg.popup("\n".join(warnings), title=i18n("已自动优化实时参数"))
+            return values
+
         def set_values(self, values):
             if len(values["pth_path"].strip()) == 0:
                 sg.popup(i18n("请选择pth文件"))
@@ -516,6 +554,7 @@ if __name__ == "__main__":
             if pattern.findall(values["index_path"]):
                 sg.popup(i18n("index文件路径不可包含中文"))
                 return False
+            values = self.tune_realtime_params(values)
             self.set_devices(values["sg_input_device"], values["sg_output_device"])
             self.config.use_jit = False  # values["use_jit"]
             # self.device_latency = values["device_latency"]
@@ -642,6 +681,16 @@ if __name__ == "__main__":
             self.tg = TorchGate(
                 sr=self.gui_config.samplerate, n_fft=4 * self.zc, prop_decrease=0.9
             ).to(self.config.device)
+            self._audio_lock = threading.Lock()
+            self._output_mono = np.zeros(self.block_frame, dtype=np.float32)
+            self._output_valid = False
+            self._pending_indata = None
+            self._indata_event = threading.Event()
+            self._infer_dropped = 0
+            self._infer_thread = threading.Thread(
+                target=self.inference_worker, daemon=True
+            )
+            self._infer_thread.start()
             thread_vc = threading.Thread(target=self.soundinput)
             thread_vc.start()
 
@@ -656,6 +705,7 @@ if __name__ == "__main__":
                 blocksize=self.block_frame,
                 samplerate=self.gui_config.samplerate,
                 dtype="float32",
+                latency="high",
             ) as stream:
                 global stream_latency
                 stream_latency = stream.latency[-1]
@@ -664,14 +714,9 @@ if __name__ == "__main__":
                     printt("Audio block passed.")
             printt("ENDing VC")
 
-        def audio_callback(
-            self, indata: np.ndarray, outdata: np.ndarray, frames, times, status
-        ):
-            """
-            音频处理
-            """
+        def process_audio_block(self, indata: np.ndarray) -> np.ndarray:
+            """Run one realtime inference block; called from the worker thread."""
             start_time = time.perf_counter()
-            indata = librosa.to_mono(indata.T)
             if self.gui_config.threhold > -60:
                 rms = librosa.feature.rms(
                     y=indata, frame_length=4 * self.zc, hop_length=self.zc
@@ -691,7 +736,6 @@ if __name__ == "__main__":
             self.input_wav_res[: -self.block_frame_16k] = self.input_wav_res[
                 self.block_frame_16k :
             ].clone()
-            # input noise reduction and resampling
             if self.gui_config.I_noise_reduce and self.function == "vc":
                 input_wav = self.input_wav[
                     -self.crossfade_frame - self.block_frame - 2 * self.zc :
@@ -715,7 +759,6 @@ if __name__ == "__main__":
                 self.input_wav_res[-self.block_frame_16k - 160 :] = self.resampler(
                     self.input_wav[-self.block_frame - 2 * self.zc :]
                 )[160:]
-            # infer
             if self.function == "vc":
                 f0_extractor_frame = self.block_frame_16k + 800
                 if self.gui_config.f0method == "rmvpe":
@@ -738,7 +781,6 @@ if __name__ == "__main__":
                 infer_wav = self.input_wav[
                     -self.crossfade_frame - self.sola_search_frame - self.block_frame :
                 ].clone()
-            # output noise reduction
             if (self.gui_config.O_noise_reduce and self.function == "vc") or (
                 self.gui_config.I_noise_reduce and self.function == "im"
             ):
@@ -749,7 +791,6 @@ if __name__ == "__main__":
                 infer_wav = self.tg(
                     infer_wav.unsqueeze(0), self.output_buffer.unsqueeze(0)
                 ).squeeze(0)
-            # volume envelop mixing
             if self.gui_config.rms_mix_rate < 1 and self.function == "vc":
                 rms1 = librosa.feature.rms(
                     y=self.input_wav_res[-160 * infer_wav.shape[0] // self.zc :]
@@ -781,7 +822,6 @@ if __name__ == "__main__":
                 infer_wav *= torch.pow(
                     rms1 / rms2, torch.tensor(1 - self.gui_config.rms_mix_rate)
                 )
-            # SOLA algorithm from https://github.com/yxlllc/DDSP-SVC
             conv_input = infer_wav[
                 None, None, : self.crossfade_frame + self.sola_search_frame
             ]
@@ -805,17 +845,61 @@ if __name__ == "__main__":
             infer_wav[: self.crossfade_frame] *= self.fade_in_window
             infer_wav[: self.crossfade_frame] += self.sola_buffer * self.fade_out_window
             self.sola_buffer[:] = infer_wav[-self.crossfade_frame :]
-            if sys.platform == "darwin":
-                outdata[:] = (
-                    infer_wav[: -self.crossfade_frame].cpu().numpy()[:, np.newaxis]
-                )
-            else:
-                outdata[:] = (
-                    infer_wav[: -self.crossfade_frame].repeat(2, 1).t().cpu().numpy()
-                )
             total_time = time.perf_counter() - start_time
             self.window["infer_time"].update(int(total_time * 1000))
             printt("Infer time: %.2f", total_time)
+            return infer_wav[: -self.crossfade_frame].cpu().numpy()
+
+        def inference_worker(self):
+            """Process audio outside the sounddevice callback to prevent dropouts."""
+            while self.flag_vc:
+                if not self._indata_event.wait(timeout=0.05):
+                    continue
+                self._indata_event.clear()
+                if not self.flag_vc:
+                    break
+                indata = self._pending_indata
+                if indata is None:
+                    continue
+                dropped = 0
+                while self._indata_event.is_set():
+                    self._indata_event.clear()
+                    if self._pending_indata is not None:
+                        indata = self._pending_indata
+                        dropped += 1
+                if dropped:
+                    self._infer_dropped += dropped
+                    printt(
+                        "Inference behind realtime by %d block(s); total dropped: %d",
+                        dropped,
+                        self._infer_dropped,
+                    )
+                try:
+                    output_mono = self.process_audio_block(indata)
+                    with self._audio_lock:
+                        self._output_mono = output_mono
+                        self._output_valid = True
+                except Exception:
+                    printt(traceback.format_exc())
+
+        def audio_callback(
+            self, indata: np.ndarray, outdata: np.ndarray, frames, times, status
+        ):
+            """
+            音频处理
+            """
+            if status:
+                printt("Audio stream status: %s", status)
+            self._pending_indata = librosa.to_mono(indata.T).astype(
+                np.float32, copy=True
+            )
+            self._indata_event.set()
+            with self._audio_lock:
+                mono = self._output_mono
+            if sys.platform == "darwin":
+                outdata[:] = mono[:, np.newaxis]
+            else:
+                outdata[:] = mono.repeat(2).reshape(-1, 2)
 
         def get_devices(self, update: bool = True):
             """获取设备列表"""
