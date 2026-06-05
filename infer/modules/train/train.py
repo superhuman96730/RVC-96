@@ -96,7 +96,7 @@ class EpochRecorder:
 
 def main():
     n_gpus = torch.cuda.device_count()
-
+    logger = utils.get_logger(hps.model_dir)
     if torch.cuda.is_available() == False and torch.backends.mps.is_available() == True:
         n_gpus = 1
     if n_gpus < 1:
@@ -106,7 +106,7 @@ def main():
     os.environ["MASTER_ADDR"] = "localhost"
     os.environ["MASTER_PORT"] = str(randint(20000, 55555))
     children = []
-    logger = utils.get_logger(hps.model_dir)
+    # logger = utils.get_logger(hps.model_dir)
     for i in range(n_gpus):
         subproc = mp.Process(
             target=run,
