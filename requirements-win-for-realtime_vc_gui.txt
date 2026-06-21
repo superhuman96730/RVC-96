@@ -26,3 +26,6 @@ PySimpleGUI
 sounddevice
 gradio
 noisereduce
+fastapi
+uvicorn
+websockets

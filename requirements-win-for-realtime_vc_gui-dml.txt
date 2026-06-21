@@ -27,3 +27,6 @@ sounddevice
 gradio
 noisereduce
 onnxruntime-directml
+fastapi
+uvicorn
+websockets

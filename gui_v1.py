@@ -12,6 +12,12 @@ now_dir = os.getcwd()
 sys.path.append(now_dir)
 import multiprocessing
 
+from tools.realtime_session import (
+    Harvest,
+    RealtimeVCConfig,
+    RealtimeVCSession,
+)
+
 stream_latency = -1
 
 
@@ -20,30 +26,6 @@ def printt(strr, *args):
         print(strr)
     else:
         print(strr % args)
-
-
-class Harvest(multiprocessing.Process):
-    def __init__(self, inp_q, opt_q):
-        multiprocessing.Process.__init__(self)
-        self.inp_q = inp_q
-        self.opt_q = opt_q
-
-    def run(self):
-        import numpy as np
-        import pyworld
-
-        while 1:
-            idx, x, res_f0, n_cpu, ts = self.inp_q.get()
-            f0, t = pyworld.harvest(
-                x.astype(np.double),
-                fs=16000,
-                f0_ceil=1100,
-                f0_floor=50,
-                frame_period=10,
-            )
-            res_f0[idx] = f0
-            if len(res_f0.keys()) >= n_cpu:
-                self.opt_q.put(ts)
 
 
 if __name__ == "__main__":
@@ -474,20 +456,30 @@ if __name__ == "__main__":
                 # Parameter hot update
                 if event == "threhold":
                     self.gui_config.threhold = values["threhold"]
+                    if hasattr(self, "session"):
+                        self.session.vc_config.threhold = values["threhold"]
                 elif event == "pitch":
                     self.gui_config.pitch = values["pitch"]
                     if hasattr(self, "rvc"):
                         self.rvc.change_key(values["pitch"])
                 elif event == "index_rate":
                     self.gui_config.index_rate = values["index_rate"]
-                    if hasattr(self, "rvc"):
-                        self.rvc.change_index_rate(values["index_rate"])
+                    if hasattr(self, "session"):
+                        self.session.change_index_rate(values["index_rate"])
                 elif event == "rms_mix_rate":
                     self.gui_config.rms_mix_rate = values["rms_mix_rate"]
+                    if hasattr(self, "session"):
+                        self.session.vc_config.rms_mix_rate = values["rms_mix_rate"]
                 elif event in ["pm", "harvest", "crepe", "rmvpe"]:
                     self.gui_config.f0method = event
+                    if hasattr(self, "session"):
+                        self.session.vc_config.f0method = event
                 elif event == "I_noise_reduce":
                     self.gui_config.I_noise_reduce = values["I_noise_reduce"]
+                    if hasattr(self, "session"):
+                        self.session.vc_config.I_noise_reduce = values[
+                            "I_noise_reduce"
+                        ]
                     if stream_latency > 0:
                         self.delay_time += (
                             1 if values["I_noise_reduce"] else -1
@@ -495,6 +487,10 @@ if __name__ == "__main__":
                         self.window["delay_time"].update(int(self.delay_time * 1000))
                 elif event == "O_noise_reduce":
                     self.gui_config.O_noise_reduce = values["O_noise_reduce"]
+                    if hasattr(self, "session"):
+                        self.session.vc_config.O_noise_reduce = values[
+                            "O_noise_reduce"
+                        ]
                 elif event in ["vc", "im"]:
                     self.function = event
                 elif event != "start_vc" and self.flag_vc == True:
@@ -583,107 +579,36 @@ if __name__ == "__main__":
         def start_vc(self):
             torch.cuda.empty_cache()
             self.flag_vc = True
-            self.rvc = rvc_for_realtime.RVC(
-                self.gui_config.pitch,
-                self.gui_config.pth_path,
-                self.gui_config.index_path,
-                self.gui_config.index_rate,
-                self.gui_config.n_cpu,
+            vc_config = RealtimeVCConfig(
+                pth_path=self.gui_config.pth_path,
+                index_path=self.gui_config.index_path,
+                pitch=self.gui_config.pitch,
+                block_time=self.gui_config.block_time,
+                threhold=self.gui_config.threhold,
+                crossfade_time=self.gui_config.crossfade_time,
+                extra_time=self.gui_config.extra_time,
+                I_noise_reduce=self.gui_config.I_noise_reduce,
+                O_noise_reduce=self.gui_config.O_noise_reduce,
+                rms_mix_rate=self.gui_config.rms_mix_rate,
+                index_rate=self.gui_config.index_rate,
+                n_cpu=self.gui_config.n_cpu,
+                f0method=self.gui_config.f0method,
+            )
+            self.session = RealtimeVCSession(
+                self.config,
+                vc_config,
                 inp_q,
                 opt_q,
-                self.config,
-                self.rvc if hasattr(self, "rvc") else None,
+                last_rvc=self.session.rvc if hasattr(self, "session") else None,
             )
-            self.gui_config.samplerate = self.rvc.tgt_sr
-            self.zc = self.rvc.tgt_sr // 100
-            self.block_frame = (
-                int(
-                    np.round(
-                        self.gui_config.block_time
-                        * self.gui_config.samplerate
-                        / self.zc
-                    )
-                )
-                * self.zc
-            )
-            self.block_frame_16k = 160 * self.block_frame // self.zc
-            self.crossfade_frame = (
-                int(
-                    np.round(
-                        self.gui_config.crossfade_time
-                        * self.gui_config.samplerate
-                        / self.zc
-                    )
-                )
-                * self.zc
-            )
-            self.sola_search_frame = self.zc
-            self.extra_frame = (
-                int(
-                    np.round(
-                        self.gui_config.extra_time
-                        * self.gui_config.samplerate
-                        / self.zc
-                    )
-                )
-                * self.zc
-            )
-            self.input_wav: torch.Tensor = torch.zeros(
-                self.extra_frame
-                + self.crossfade_frame
-                + self.sola_search_frame
-                + self.block_frame,
-                device=self.config.device,
-                dtype=torch.float32,
-            )
-            self.input_wav_res: torch.Tensor = torch.zeros(
-                160 * self.input_wav.shape[0] // self.zc,
-                device=self.config.device,
-                dtype=torch.float32,
-            )
-            self.pitch: np.ndarray = np.zeros(
-                self.input_wav.shape[0] // self.zc,
-                dtype="int32",
-            )
-            self.pitchf: np.ndarray = np.zeros(
-                self.input_wav.shape[0] // self.zc,
-                dtype="float64",
-            )
-            self.sola_buffer: torch.Tensor = torch.zeros(
-                self.crossfade_frame, device=self.config.device, dtype=torch.float32
-            )
-            self.nr_buffer: torch.Tensor = self.sola_buffer.clone()
-            self.output_buffer: torch.Tensor = self.input_wav.clone()
-            self.res_buffer: torch.Tensor = torch.zeros(
-                2 * self.zc, device=self.config.device, dtype=torch.float32
-            )
-            self.valid_rate = 1 - (self.extra_frame - 1) / self.input_wav.shape[0]
-            self.fade_in_window: torch.Tensor = (
-                torch.sin(
-                    0.5
-                    * np.pi
-                    * torch.linspace(
-                        0.0,
-                        1.0,
-                        steps=self.crossfade_frame,
-                        device=self.config.device,
-                        dtype=torch.float32,
-                    )
-                )
-                ** 2
-            )
-            self.fade_out_window: torch.Tensor = 1 - self.fade_in_window
-            self.resampler = tat.Resample(
-                orig_freq=self.gui_config.samplerate,
-                new_freq=16000,
-                dtype=torch.float32,
-            ).to(self.config.device)
-            self.tg = TorchGate(
-                sr=self.gui_config.samplerate, n_fft=4 * self.zc, prop_decrease=0.9
-            ).to(self.config.device)
+            self.session.function = self.function
+            # Expose rvc for hot-update of key/index rate from the event loop.
+            self.rvc = self.session.rvc
+            self.gui_config.samplerate = self.session.vc_config.samplerate
+            self.zc = self.session.zc
+            self.block_frame = self.session.block_frame
             self._audio_lock = threading.Lock()
             self._output_mono = np.zeros(self.block_frame, dtype=np.float32)
-            self._output_valid = False
             self._pending_indata = None
             self._indata_event = threading.Event()
             self._infer_dropped = 0
@@ -716,139 +641,10 @@ if __name__ == "__main__":
 
         def process_audio_block(self, indata: np.ndarray) -> np.ndarray:
             """Run one realtime inference block; called from the worker thread."""
-            start_time = time.perf_counter()
-            if self.gui_config.threhold > -60:
-                rms = librosa.feature.rms(
-                    y=indata, frame_length=4 * self.zc, hop_length=self.zc
-                )
-                db_threhold = (
-                    librosa.amplitude_to_db(rms, ref=1.0)[0] < self.gui_config.threhold
-                )
-                for i in range(db_threhold.shape[0]):
-                    if db_threhold[i]:
-                        indata[i * self.zc : (i + 1) * self.zc] = 0
-            self.input_wav[: -self.block_frame] = self.input_wav[
-                self.block_frame :
-            ].clone()
-            self.input_wav[-self.block_frame :] = torch.from_numpy(indata).to(
-                self.config.device
-            )
-            self.input_wav_res[: -self.block_frame_16k] = self.input_wav_res[
-                self.block_frame_16k :
-            ].clone()
-            if self.gui_config.I_noise_reduce and self.function == "vc":
-                input_wav = self.input_wav[
-                    -self.crossfade_frame - self.block_frame - 2 * self.zc :
-                ]
-                input_wav = self.tg(
-                    input_wav.unsqueeze(0), self.input_wav.unsqueeze(0)
-                )[0, 2 * self.zc :]
-                input_wav[: self.crossfade_frame] *= self.fade_in_window
-                input_wav[: self.crossfade_frame] += (
-                    self.nr_buffer * self.fade_out_window
-                )
-                self.nr_buffer[:] = input_wav[-self.crossfade_frame :]
-                input_wav = torch.cat(
-                    (self.res_buffer[:], input_wav[: self.block_frame])
-                )
-                self.res_buffer[:] = input_wav[-2 * self.zc :]
-                self.input_wav_res[-self.block_frame_16k - 160 :] = self.resampler(
-                    input_wav
-                )[160:]
-            else:
-                self.input_wav_res[-self.block_frame_16k - 160 :] = self.resampler(
-                    self.input_wav[-self.block_frame - 2 * self.zc :]
-                )[160:]
-            if self.function == "vc":
-                f0_extractor_frame = self.block_frame_16k + 800
-                if self.gui_config.f0method == "rmvpe":
-                    f0_extractor_frame = (
-                        5120 * ((f0_extractor_frame - 1) // 5120 + 1) - 160
-                    )
-                infer_wav = self.rvc.infer(
-                    self.input_wav_res,
-                    self.input_wav_res[-f0_extractor_frame:].cpu().numpy(),
-                    self.block_frame_16k,
-                    self.valid_rate,
-                    self.pitch,
-                    self.pitchf,
-                    self.gui_config.f0method,
-                )
-                infer_wav = infer_wav[
-                    -self.crossfade_frame - self.sola_search_frame - self.block_frame :
-                ]
-            else:
-                infer_wav = self.input_wav[
-                    -self.crossfade_frame - self.sola_search_frame - self.block_frame :
-                ].clone()
-            if (self.gui_config.O_noise_reduce and self.function == "vc") or (
-                self.gui_config.I_noise_reduce and self.function == "im"
-            ):
-                self.output_buffer[: -self.block_frame] = self.output_buffer[
-                    self.block_frame :
-                ].clone()
-                self.output_buffer[-self.block_frame :] = infer_wav[-self.block_frame :]
-                infer_wav = self.tg(
-                    infer_wav.unsqueeze(0), self.output_buffer.unsqueeze(0)
-                ).squeeze(0)
-            if self.gui_config.rms_mix_rate < 1 and self.function == "vc":
-                rms1 = librosa.feature.rms(
-                    y=self.input_wav_res[-160 * infer_wav.shape[0] // self.zc :]
-                    .cpu()
-                    .numpy(),
-                    frame_length=640,
-                    hop_length=160,
-                )
-                rms1 = torch.from_numpy(rms1).to(self.config.device)
-                rms1 = F.interpolate(
-                    rms1.unsqueeze(0),
-                    size=infer_wav.shape[0] + 1,
-                    mode="linear",
-                    align_corners=True,
-                )[0, 0, :-1]
-                rms2 = librosa.feature.rms(
-                    y=infer_wav[:].cpu().numpy(),
-                    frame_length=4 * self.zc,
-                    hop_length=self.zc,
-                )
-                rms2 = torch.from_numpy(rms2).to(self.config.device)
-                rms2 = F.interpolate(
-                    rms2.unsqueeze(0),
-                    size=infer_wav.shape[0] + 1,
-                    mode="linear",
-                    align_corners=True,
-                )[0, 0, :-1]
-                rms2 = torch.max(rms2, torch.zeros_like(rms2) + 1e-3)
-                infer_wav *= torch.pow(
-                    rms1 / rms2, torch.tensor(1 - self.gui_config.rms_mix_rate)
-                )
-            conv_input = infer_wav[
-                None, None, : self.crossfade_frame + self.sola_search_frame
-            ]
-            cor_nom = F.conv1d(conv_input, self.sola_buffer[None, None, :])
-            cor_den = torch.sqrt(
-                F.conv1d(
-                    conv_input**2,
-                    torch.ones(1, 1, self.crossfade_frame, device=self.config.device),
-                )
-                + 1e-8
-            )
-            if sys.platform == "darwin":
-                _, sola_offset = torch.max(cor_nom[0, 0] / cor_den[0, 0])
-                sola_offset = sola_offset.item()
-            else:
-                sola_offset = torch.argmax(cor_nom[0, 0] / cor_den[0, 0])
-            printt("sola_offset = %d", int(sola_offset))
-            infer_wav = infer_wav[
-                sola_offset : sola_offset + self.block_frame + self.crossfade_frame
-            ]
-            infer_wav[: self.crossfade_frame] *= self.fade_in_window
-            infer_wav[: self.crossfade_frame] += self.sola_buffer * self.fade_out_window
-            self.sola_buffer[:] = infer_wav[-self.crossfade_frame :]
-            total_time = time.perf_counter() - start_time
-            self.window["infer_time"].update(int(total_time * 1000))
-            printt("Infer time: %.2f", total_time)
-            return infer_wav[: -self.crossfade_frame].cpu().numpy()
+            self.session.function = self.function
+            output_mono = self.session.process_block(indata)
+            self.window["infer_time"].update(self.session.last_infer_ms)
+            return output_mono
 
         def inference_worker(self):
             """Process audio outside the sounddevice callback to prevent dropouts."""
