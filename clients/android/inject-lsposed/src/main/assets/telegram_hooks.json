@@ -1,0 +1,31 @@
+[
+  {
+    "telegram_version": "10.14.5",
+    "version_code": 44059,
+    "capture_path": "java_audiorecord",
+    "notes": "PoC: Java AudioRecord hooks sufficient for some builds",
+    "hooks": {
+      "java": [
+        "android.media.AudioRecord.read([BII)I",
+        "android.media.AudioRecord.read(Ljava/nio/ByteBuffer;I)I",
+        "android.media.AudioRecord.read([SII)I"
+      ]
+    }
+  },
+  {
+    "telegram_version": "11.0.0+",
+    "version_code": 50000,
+    "capture_path": "native_aaudio",
+    "notes": "tgcalls uses AAudio/OpenSLES; requires native_hook.so",
+    "hooks": {
+      "native": [
+        "AAudioStream_read",
+        "SLAndroidSimpleBufferQueueItf_Enqueue"
+      ],
+      "libraries": [
+        "libtgcalls.so",
+        "libjingle_peerconnection_so.so"
+      ]
+    }
+  }
+]

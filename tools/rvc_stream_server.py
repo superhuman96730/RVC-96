@@ -57,12 +57,24 @@ DEFAULTS = {
     "O_noise_reduce": False,
 }
 
+# Low-latency presets for Telegram / Android inject (see clients/docs/).
+PROFILE_PRESETS = {
+    "default": {},
+    "telegram": {
+        "block_time": 0.2,
+        "crossfade_time": 0.06,
+        "extra_time": 1.0,
+        "index_rate": 0.4,
+    },
+}
+
 
 class ServerState:
     """Process-wide singletons: torch config and harvest workers."""
 
     def __init__(self, args):
         self.args = args
+        self.profile = args.profile
         self.config = Config()
         self.n_cpu = max(1, min(args.n_cpu, 8))
         self.inp_q, self.opt_q = start_harvest_workers(self.n_cpu)
@@ -93,6 +105,9 @@ class ClientSession:
 
     def build(self, params: dict):
         merged = dict(DEFAULTS)
+        profile = params.pop("_profile", None)
+        if profile and profile in PROFILE_PRESETS:
+            merged.update(PROFILE_PRESETS[profile])
         merged.update(params)
         pth = merged.get("pth_path") or self.state.args.pth
         index = merged.get("index_path") or self.state.args.index
@@ -265,6 +280,8 @@ def build_app(state: ServerState) -> FastAPI:
         elif mtype == proto.MSG_START:
             try:
                 params = proto.filter_start_params(msg)
+                if state.profile and state.profile != "default":
+                    params["_profile"] = state.profile
                 client.build(params)
             except Exception as e:
                 printt(traceback.format_exc())
@@ -305,6 +322,12 @@ def parse_args():
     parser.add_argument("--index", default="", help="Default .index path")
     parser.add_argument(
         "--n_cpu", type=int, default=4, help="Harvest worker processes (max 8)"
+    )
+    parser.add_argument(
+        "--profile",
+        choices=sorted(PROFILE_PRESETS.keys()),
+        default="default",
+        help="Server-side preset (telegram = low-latency for call apps)",
     )
     return parser.parse_args()
 

@@ -118,6 +118,8 @@ async def run_client(args):
         }
         if args.block_time is not None:
             start_params["block_time"] = args.block_time
+        if args.crossfade_time is not None:
+            start_params["crossfade_time"] = args.crossfade_time
         if args.pth:
             start_params["pth_path"] = args.pth
         if args.index:
@@ -263,6 +265,13 @@ def parse_args():
         type=float,
         default=None,
         help="Override block_time; default uses server value",
+    )
+    parser.add_argument(
+        "--crossfade-time",
+        dest="crossfade_time",
+        type=float,
+        default=None,
+        help="Override crossfade_time; default uses server value",
     )
     parser.add_argument("--pth", default="", help="Override server default .pth")
     parser.add_argument("--index", default="", help="Override server default .index")

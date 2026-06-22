@@ -1,0 +1,6 @@
+id=rvc_snd_aloop_poc
+name=RVC snd-aloop PoC (research only)
+version=v0.1
+versionCode=1
+author=RVC Project
+description=Attempt to load snd-aloop kernel module for virtual mic. Device-specific; usually fails on retail phones.
