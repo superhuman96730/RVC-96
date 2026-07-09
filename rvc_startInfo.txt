@@ -1,0 +1,212 @@
+///////////////////////////////////
+GTX 1060 recommended values (real-world)
+For Discord calls
+Pitch Algorithm      = rmvpe
+Sample Length        = 0.15
+Fade Length          = 0.05
+Extra Inference Time = 0.05
+Index Rate           = 0.75
+Response Threshold   = -45
+Input NR             = OFF
+Output NR            = OFF
+Total latency 100~250ms
+
+Lowest-latency mode
+Pitch Algorithm      = pm
+Sample Length        = 0.10
+Fade Length          = 0.05
+Extra Inference Time = 0.03
+Index Rate           = 0.70
+Total latency 50~120ms
+
+Quality-first mode
+Pitch Algorithm      = rmvpe
+Sample Length        = 0.20
+Fade Length          = 0.08
+Extra Inference Time = 0.10
+Index Rate           = 1.00
+Total latency 150~300ms
+
+Pitch Detection Algorithm = rmvpe
+Sample Length = 0.12
+Fade Length = 0.06
+Extra Inference Time = 0.05
+Index Rate = 0.80
+Response Threshold = -45
+Input Noise Reduction = OFF
+Output Noise Reduction = OFF
+CPU Processes = 8
+
+///////////////////////////////////
+Core i7-11700, no GPU — recommended values
+
+Pitch Detection Algorithm = harvest
+Sample Length = 0.16
+Fade Length = 0.08
+Extra Inference Time = 0.08
+Index Rate = 0.75
+Response Threshold = -45
+Input Noise Reduction = OFF
+Output Noise Reduction = OFF
+CPU Processes = 8
+
+
+import torch
+
+ckpt = torch.load("your_model.pth", map_location="cpu")
+
+print("sr =", ckpt.get("sr"))
+
+One-line summary
+
+GTX 1060 5GB running real-time RVC with settings that are too heavy →
+processing falls behind → cutouts + degraded audio at the same time.
+
+1. Why does audio cut out?
+
+RVC works like this:
+
+Mic input → split into 0.2s chunks → GPU converts → output
+
+Problem:
+
+The GPU cannot finish within 0.2 seconds.
+
+So:
+
+The next audio block arrives while the previous one is still processing
+→ gaps in the output (cutouts).
+
+Analogy:
+
+A delivery should arrive every 10 minutes, but processing takes 15 minutes
+→ backlog builds → some deliveries are missed.
+
+2. Why did quality sound wrong?
+
+These settings were the main issues:
+
+index_rate = 0.75 (too high)
+
+Meaning: strength of retrieval / “how much to follow the original voice”
+
+Problems:
+
+Heavy FAISS search every block
+More GPU load
+Result: noise + unstable timbre
+
+In plain terms:
+
+The model tries too hard to mimic the source and breaks up.
+
+harvest F0 (slow and heavy)
+
+Pitch estimation method.
+
+Problems:
+
+Accurate but very slow
+Heavy on GTX 1060
+
+Result:
+
+Latency + cutouts + instability
+
+block_time = 0.21 (too short)
+
+Process every 0.21 seconds.
+
+Problems:
+
+No breathing room for the GPU
+Constant overload
+
+extra_time = 0.12 (too low)
+
+Crossfade / connection buffer between chunks.
+
+Problems:
+
+Not enough overlap between blocks
+Result: choppy speech, robotic feel
+
+threshold = -45
+
+Voice activity gate too aggressive.
+
+Problems:
+
+Quiet consonants get clipped
+Result: broken pronunciation
+
+3. Combined failure mode
+
+Two things at once:
+
+(1) Cutouts — GPU cannot keep up
+(2) Bad quality — aggressive settings + slow F0 + high index rate
+
+4. Why the fix looks like this
+
+Fix 1: Move GPU work off the audio callback
+
+Before:
+
+AI inference inside the mic callback (risky)
+
+After:
+
+Callback only passes data
+Worker thread runs GPU inference
+
+Effect:
+
+Fewer cutouts
+Buffer absorbs slow GPU
+
+Fix 2: Relax settings
+
+Setting          New value   Meaning
+block_time       0.35        ~2× processing headroom
+extra_time       1.5         Smoother crossfade
+index_rate       0.4         Less retrieval load
+f0method         rmvpe       Faster, more stable
+threshold        -60         Less aggressive gating
+
+5. Why switch to rmvpe
+
+harvest vs rmvpe
+
+Method   Traits
+harvest  Accurate but slow
+rmvpe    Fast, GPU-friendly
+
+On GTX 1060, rmvpe is much more stable.
+
+6. One-sentence summary
+
+The GPU cannot finish in 0.2s, but the system keeps demanding work every 0.2s.
+
+7. What to do now (essentials)
+
+Install rmvpe.pt
+block_time ≥ 0.35
+index_rate 0.2~0.4
+Use WASAPI
+If inference lag appears, raise block_time further
+
+Important
+
+GTX 1060 5GB cannot do “real-time + highest quality + high index rate” together.
+
+Prioritize:
+
+Real-time stability first
+Then tune quality
+
+Optional presets you can define:
+
+GTX 1060 stable preset (minimal cutouts)
+CPU-only optimized preset
+ElevenLabs vs RVC pipeline comparison

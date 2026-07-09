@@ -103,78 +103,90 @@ class AudioBridge:
 
 
 async def run_client(args):
-    uri = f"ws://{args.host}:{args.port}/stream"
-    printt("Connecting to %s", uri)
-    async with websockets.connect(uri, max_size=None) as ws:
-        await ws.send(
-            proto.encode_message(
-                proto.MSG_HELLO, client="pc-cli", version=proto.PROTOCOL_VERSION
-            )
+    primary_uri = proto.stream_uri(args.host, args.port)
+    printt("Connecting to %s", primary_uri)
+    ws, uri = await proto.connect_stream(
+        args.host,
+        args.port,
+        open_timeout=args.open_timeout,
+        allow_local_fallback=args.local_fallback,
+    )
+    if uri != primary_uri:
+        printt("Using %s (local port forward / tunnel)", uri)
+    try:
+        await _run_stream_session(ws, args)
+    finally:
+        await ws.close()
+
+
+async def _run_stream_session(ws, args):
+    await ws.send(
+        proto.encode_message(
+            proto.MSG_HELLO, client="pc-cli", version=proto.PROTOCOL_VERSION
         )
-        start_params = {
-            "pitch": args.pitch,
-            "index_rate": args.index_rate,
-            "f0method": args.f0method,
-        }
-        if args.block_time is not None:
-            start_params["block_time"] = args.block_time
-        if args.crossfade_time is not None:
-            start_params["crossfade_time"] = args.crossfade_time
-        if args.pth:
-            start_params["pth_path"] = args.pth
-        if args.index:
-            start_params["index_path"] = args.index
-        await ws.send(proto.encode_message(proto.MSG_START, **start_params))
+    )
+    start_params = {
+        "pitch": args.pitch,
+        "index_rate": args.index_rate,
+        "f0method": args.f0method,
+        "block_time": args.block_time,
+        "crossfade_time": args.crossfade_time,
+    }
+    if args.pth:
+        start_params["pth_path"] = args.pth
+    if args.index:
+        start_params["index_path"] = args.index
+    await ws.send(proto.encode_message(proto.MSG_START, **start_params))
 
-        audio_cfg = await _await_ready(ws)
-        block_frame = audio_cfg["block_frame"]
-        sample_rate = audio_cfg["sample_rate"]
-        printt(
-            "Ready: sample_rate=%d block_frame=%d (%.0f ms/block)",
-            sample_rate,
-            block_frame,
-            1000.0 * block_frame / sample_rate,
-        )
+    audio_cfg = await _await_ready(ws)
+    block_frame = audio_cfg["block_frame"]
+    sample_rate = audio_cfg["sample_rate"]
+    printt(
+        "Ready: sample_rate=%d block_frame=%d (%.0f ms/block)",
+        sample_rate,
+        block_frame,
+        1000.0 * block_frame / sample_rate,
+    )
 
-        in_idx = find_device(args.input, "input")
-        out_idx = find_device(args.output, "output")
-        out_channels = 2
-        if out_idx is not None:
-            out_channels = min(2, sd.query_devices(out_idx)["max_output_channels"]) or 1
+    in_idx = find_device(args.input, "input")
+    out_idx = find_device(args.output, "output")
+    out_channels = 2
+    if out_idx is not None:
+        out_channels = min(2, sd.query_devices(out_idx)["max_output_channels"]) or 1
 
-        bridge = AudioBridge(block_frame, sample_rate, out_channels)
-        loop = asyncio.get_event_loop()
-        running = {"flag": True}
+    bridge = AudioBridge(block_frame, sample_rate, out_channels)
+    loop = asyncio.get_event_loop()
+    running = {"flag": True}
 
-        with sd.InputStream(
-            device=in_idx,
-            channels=1,
-            samplerate=sample_rate,
-            blocksize=block_frame,
-            dtype="float32",
-            latency="high",
-            callback=bridge.input_callback,
-        ), sd.OutputStream(
-            device=out_idx,
-            channels=out_channels,
-            samplerate=sample_rate,
-            blocksize=block_frame,
-            dtype="float32",
-            latency="high",
-            callback=bridge.output_callback,
-        ):
-            printt("Streaming. Press Ctrl+C to stop.")
-            sender = asyncio.create_task(_sender(ws, bridge, loop, running))
-            receiver = asyncio.create_task(_receiver(ws, bridge, block_frame, running))
-            stats = asyncio.create_task(_stats_poller(ws, args.stats_interval, running))
-            try:
-                await asyncio.gather(sender, receiver, stats)
-            except (KeyboardInterrupt, asyncio.CancelledError):
-                pass
-            finally:
-                running["flag"] = False
-                for task in (sender, receiver, stats):
-                    task.cancel()
+    with sd.InputStream(
+        device=in_idx,
+        channels=1,
+        samplerate=sample_rate,
+        blocksize=block_frame,
+        dtype="float32",
+        latency="low",
+        callback=bridge.input_callback,
+    ), sd.OutputStream(
+        device=out_idx,
+        channels=out_channels,
+        samplerate=sample_rate,
+        blocksize=block_frame,
+        dtype="float32",
+        latency="low",
+        callback=bridge.output_callback,
+    ):
+        printt("Streaming. Press Ctrl+C to stop.")
+        sender = asyncio.create_task(_sender(ws, bridge, loop, running))
+        receiver = asyncio.create_task(_receiver(ws, bridge, block_frame, running))
+        stats = asyncio.create_task(_stats_poller(ws, args.stats_interval, running))
+        try:
+            await asyncio.gather(sender, receiver, stats)
+        except (KeyboardInterrupt, asyncio.CancelledError):
+            pass
+        finally:
+            running["flag"] = False
+            for task in (sender, receiver, stats):
+                task.cancel()
 
 
 async def _await_ready(ws) -> dict:
@@ -257,21 +269,21 @@ def parse_args():
         help="Output device name substring (e.g. 'CABLE Input')",
     )
     parser.add_argument("--pitch", type=int, default=0)
-    parser.add_argument("--index-rate", dest="index_rate", type=float, default=0.4)
+    parser.add_argument("--index-rate", dest="index_rate", type=float, default=0.3)
     parser.add_argument("--f0method", default="rmvpe")
     parser.add_argument(
         "--block-time",
         dest="block_time",
         type=float,
-        default=None,
-        help="Override block_time; default uses server value",
+        default=0.2,
+        help="Audio block size in seconds (lower=less latency, 0.15-0.25 for calls)",
     )
     parser.add_argument(
         "--crossfade-time",
         dest="crossfade_time",
         type=float,
-        default=None,
-        help="Override crossfade_time; default uses server value",
+        default=0.06,
+        help="Crossfade between blocks in seconds",
     )
     parser.add_argument("--pth", default="", help="Override server default .pth")
     parser.add_argument("--index", default="", help="Override server default .index")
@@ -279,11 +291,24 @@ def parse_args():
         "--stats-interval",
         dest="stats_interval",
         type=float,
-        default=5.0,
+        default=3.0,
         help="Seconds between stats requests (0 to disable)",
     )
     parser.add_argument(
         "--list-devices", action="store_true", help="List audio devices and exit"
+    )
+    parser.add_argument(
+        "--open-timeout",
+        dest="open_timeout",
+        type=float,
+        default=10.0,
+        help="WebSocket connect timeout in seconds",
+    )
+    parser.add_argument(
+        "--local-fallback",
+        dest="local_fallback",
+        action="store_true",
+        help="Retry 127.0.0.1 when the requested host is unreachable (dev tunnel)",
     )
     return parser.parse_args()
 
@@ -295,6 +320,9 @@ def main():
         return
     try:
         asyncio.run(run_client(args))
+    except ConnectionError as e:
+        printt(str(e))
+        sys.exit(1)
     except KeyboardInterrupt:
         printt("Stopped.")
 

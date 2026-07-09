@@ -1,0 +1,56 @@
+https://huggingface.co/lj1995/VoiceConversionWebUI/tree/main?utm_source=chatgpt.com
+
+https://huggingface.co/AEmotionStudio/rvc-models/tree/main
+
+1. Safest official-grade RVC v2 model repos (recommended)
+HuggingFace (most widely used)
+
+RVC v2 pretrained model collection
+
+https://huggingface.co/AEmotionStudio/rvc-models
+
+Includes:
+
+G32k.pth / G48k.pth (generator)
+D32k.pth (discriminator)
+RMVPE / HuBERT and other essentials
+
+→ “Base models to run the RVC engine”
+
+2. Voice conversion models (.pth) for actual timbre swap
+RVC community voice models
+
+Popular public collections:
+
+https://huggingface.co/Politrees/RVC_resources
+
+Or:
+
+https://rvc-models.com
+
+pip install pip==24.0
+pip install -r requirements.txt
+pip install gradio==3.34.0
+pip install gradio_client==0.2.7
+
+pip install FreeSimpleGUI
+pip install sounddevice
+
+pip uninstall torch torchvision torchaudio -y
+pip install torch==2.1.2 torchvision==0.16.2 torchaudio==2.1.2
+pip install PySimpleGUI
+
+pip install gradio==3.50.2
+pip uninstall matplotlib
+pip install matplotlib==3.7.2
+pip uninstall pillow
+pip install pillow==9.5.0
+
+GPU              Real-time calls    Real-time streaming    Notes
+GTX 1050 Ti      Possible, occasional cutouts   Difficult   Minimum viable
+GTX 1060 6GB     Yes                Yes                  Entry level
+GTX 1660 Super   Very stable        Yes                  Recommended
+RTX 2060         Very stable        Very stable          Good
+RTX 3060         Near perfect       Very stable          Strongly recommended
+RTX 4060         Near perfect       Very stable          Strongly recommended
+RTX 4070+        Plenty of headroom Plenty of headroom   Overkill for most use

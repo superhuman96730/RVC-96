@@ -1,16 +1,16 @@
-# HAL / audioserver Zygisk fallback (연구용, 1기기 PoC)
+# HAL / audioserver Zygisk fallback (research, single-device PoC)
 
-Java/네이티브 앱 후킹이 실패할 때 **AudioFlinger / HAL** 수준에서 입력을 대체하는 최후 수단입니다. **범용 제품화 불가**, 단일 테스트 기기 PoC만 대상.
+Last resort when Java/native app hooks fail: replace input at **AudioFlinger / HAL** level. **Not suitable for general productization** — single test device PoC only.
 
-## 접근 3-C 요약
+## Approach 3-C summary
 
-| 방법 | 설명 | 전제 |
-|------|------|------|
-| **snd-aloop** | 커널 loopback 장치를 가상 마이크로 등록 | 커널에 `snd-aloop` 모듈 또는 빌드 가능 |
-| **audioserver inject** | `AudioFlinger::RecordThread` read 경로에서 PCM 교체 | Zygisk .so inject, Android 버전별 심볼 |
-| **HAL module** | vendor `audio.primary.*.so` proxy | SoC·OEM별, 소스/바이너리 필요 |
+| Method | Description | Prerequisite |
+|--------|-------------|--------------|
+| **snd-aloop** | Register kernel loopback as virtual mic | `snd-aloop` module or buildable kernel |
+| **audioserver inject** | Replace PCM on `AudioFlinger::RecordThread` read path | Zygisk .so inject, per-Android symbols |
+| **HAL module** | Vendor `audio.primary.*.so` proxy | Per SoC/OEM source or binary |
 
-## snd-aloop Magisk 모듈 (PoC 스켈레ton)
+## snd-aloop Magisk module (PoC skeleton)
 
 ```
 clients/android/docs/hal_poc/
@@ -20,7 +20,7 @@ clients/android/docs/hal_poc/
     post-fs-data.sh
 ```
 
-**service.sh** (개념):
+**service.sh** (concept):
 
 ```sh
 #!/system/bin/sh
@@ -29,9 +29,9 @@ modprobe snd-aloop 2>/dev/null || insmod /vendor/lib/modules/snd-aloop.ko
 # Requires matching ALSA/tinyalsa userspace on device — often absent on phones
 ```
 
-**현실**: 대부분 상용 폰은 `snd-aloop` 미포함, `/dev/snd/*` 비노출 → **실패 가능성 높음**.
+**Reality**: Most retail phones lack `snd-aloop` and do not expose `/dev/snd/*` → **high failure rate**.
 
-## audioserver Zygisk inject (개념)
+## audioserver Zygisk inject (concept)
 
 ```mermaid
 flowchart TB
@@ -44,30 +44,30 @@ flowchart TB
     SHM --> Zygisk
 ```
 
-1. Magisk Zygisk 모듈로 `libaudioclient.so` 또는 `audioserver` 프로세스에 `.so` 주입
-2. `RecordThread::threadLoop()` 또는 `AudioRecord::read` binder 경로 후킹 (ShadowHook)
-3. IPC: LSPosed와 동일 `IpcProtocol` SHM (`/dev/socket/rvc_inject_ctrl` + fd pass)
-4. **UID 필터**: `org.telegram.messenger` RECORD만 교체 (다른 앱 마이크는 원본 유지)
+1. Magisk Zygisk module injects `.so` into `libaudioclient.so` or `audioserver`
+2. Hook `RecordThread::threadLoop()` or `AudioRecord::read` binder path (ShadowHook)
+3. IPC: same `IpcProtocol` SHM as LSPosed (`/dev/socket/rvc_inject_ctrl` + fd pass)
+4. **UID filter**: replace RECORD only for `org.telegram.messenger` (other apps keep original mic)
 
-**위험**: audioserver 크래시 → 전 기기 무음; **복구 = Magisk safe mode**.
+**Risk**: audioserver crash → device-wide silence; **recovery = Magisk safe mode**.
 
-## PoC 체크리스트 (1기기)
+## PoC checklist (one device)
 
-- [ ] `adb shell lsmod | grep snd` — loopback 존재 여부
-- [ ] `adb shell ps -A | grep audioserver` — PID 확인
-- [ ] Frida attach audioserver (SELinux 허용 시) — RecordThread 심볼 존재 확인
-- [ ] Zygisk inject stub: 로그만 (`LOGI RecordThread`) → 크래시 없음 확인
-- [ ] SHM PCM swap → Telegram 통화 10초 테스트
+- [ ] `adb shell lsmod | grep snd` — loopback present?
+- [ ] `adb shell ps -A | grep audioserver` — confirm PID
+- [ ] Frida attach audioserver (if SELinux allows) — RecordThread symbols exist?
+- [ ] Zygisk inject stub: log only (`LOGI RecordThread`) → no crash
+- [ ] SHM PCM swap → 10 s Telegram call test
 
-## 권고
+## Recommendations
 
-1. **PC VB-Cable** (`clients/docs/pc-vbcable-telegram.md`) — 루팅 없이 동일 목표
-2. **LSPosed Java/native hook** — 기기 범위 더 넓음
-3. **HAL PoC** — 위 둘 실패 + 전용 테스트 기기 있을 때만
+1. **PC VB-Cable** (`clients/docs/pc-vbcable-telegram.md`) — same goal without root
+2. **LSPosed Java/native hook** — wider device coverage
+3. **HAL PoC** — only when both above fail and you have a dedicated test device
 
-본 저장소에는 `native_hook.cpp` stub과 Frida 조사 문서만 포함; audioserver inject 바이너리는 **기기별 수동 개발** 영역.
+This repo includes `native_hook.cpp` stub and Frida research docs only; audioserver inject binaries are **per-device manual development**.
 
-## Magisk 모듈 skeleton
+## Magisk module skeleton
 
 ```
 clients/android/docs/hal_poc/magisk-rvc-audio/
@@ -76,4 +76,4 @@ clients/android/docs/hal_poc/magisk-rvc-audio/
   README.txt           # "not built by default"
 ```
 
-실제 `.so` 빌드는 NDK + 기기별 `audioserver` 심볼 테이블 필요 → 자동화하지 않음.
+Building the actual `.so` needs NDK + per-device `audioserver` symbol tables → not automated.

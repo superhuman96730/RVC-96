@@ -1,7 +1,5 @@
 # RVC Android Inject (experimental)
 
-Telegram 등 기존 통화앱에 변조 음성을 주입하는 **실험 트랙**입니다.
-
 ## Modules
 
 - **app** — RvcInjectorApp (WebSocket client, mic capture, SHM producer)

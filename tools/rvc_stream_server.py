@@ -43,13 +43,32 @@ def printt(strr, *args):
         print(strr % args)
 
 
-# GTX 1060 friendly defaults; overridable per-connection via the start message.
+def _patch_torch_load_for_fairseq():
+    """PyTorch 2.6+ defaults weights_only=True; fairseq Hubert checkpoints need False."""
+    try:
+        import torch
+    except ImportError:
+        return
+    if getattr(torch.load, "_rvc_stream_patched", False):
+        return
+    _orig_load = torch.load
+
+    def _load(*args, **kwargs):
+        kwargs.setdefault("weights_only", False)
+        return _orig_load(*args, **kwargs)
+
+    _load._rvc_stream_patched = True
+    torch.load = _load
+
+
+# Realtime defaults (overridable per-connection via the start message).
+# Telegram/call profile values are used as the global default for lower latency.
 DEFAULTS = {
     "pitch": 0,
-    "index_rate": 0.4,
-    "block_time": 0.35,
-    "crossfade_time": 0.08,
-    "extra_time": 1.5,
+    "index_rate": 0.3,
+    "block_time": 0.2,
+    "crossfade_time": 0.06,
+    "extra_time": 1.0,
     "f0method": "rmvpe",
     "threhold": -60,
     "rms_mix_rate": 0.0,
@@ -59,14 +78,96 @@ DEFAULTS = {
 
 # Low-latency presets for Telegram / Android inject (see clients/docs/).
 PROFILE_PRESETS = {
-    "default": {},
+    "default": {
+        "block_time": 0.35,
+        "crossfade_time": 0.08,
+        "extra_time": 1.5,
+        "index_rate": 0.4,
+    },
     "telegram": {
         "block_time": 0.2,
         "crossfade_time": 0.06,
         "extra_time": 1.0,
-        "index_rate": 0.4,
+        "index_rate": 0.3,
     },
 }
+
+
+def discover_model_pairs(root_dir: str | None = None) -> list[tuple[str, str, str]]:
+    """Return (model_name, pth_path, index_path) for each trained voice."""
+    root = root_dir or now_dir
+    weights_dir = os.path.join(root, "assets", "weights")
+    logs_dir = os.path.join(root, "logs")
+    pairs: list[tuple[str, str, str]] = []
+    if not os.path.isdir(weights_dir):
+        return pairs
+    for fname in sorted(os.listdir(weights_dir)):
+        if not fname.endswith(".pth"):
+            continue
+        stem = fname[:-4]
+        pth = os.path.join(weights_dir, fname)
+        log_sub = os.path.join(logs_dir, stem)
+        if not os.path.isdir(log_sub):
+            continue
+        index = None
+        for idx_name in sorted(os.listdir(log_sub)):
+            if idx_name.endswith(".index") and idx_name.startswith("added_"):
+                index = os.path.join(log_sub, idx_name)
+                break
+        if index is None:
+            for idx_name in sorted(os.listdir(log_sub)):
+                if idx_name.endswith(".index"):
+                    index = os.path.join(log_sub, idx_name)
+                    break
+        if index and os.path.isfile(index):
+            pairs.append((stem, pth, index))
+    return pairs
+
+
+def format_model_list_hint(root_dir: str | None = None) -> str:
+    pairs = discover_model_pairs(root_dir)
+    if not pairs:
+        return (
+            "No voice models found. Train a model or place files under "
+            "assets/weights/*.pth and logs/<name>/*.index, then start the server with "
+            "--pth and --index."
+        )
+    lines = ["Available models (use --pth and --index, or set RVC_DEFAULT_MODEL):"]
+    for name, pth, index in pairs:
+        lines.append(f"  {name}")
+        lines.append(f"    --pth {pth} --index {index}")
+    return "\n".join(lines)
+
+
+def resolve_default_models(args) -> None:
+    """Fill args.pth / args.index when omitted."""
+    if args.pth and args.index:
+        return
+    pairs = discover_model_pairs()
+    if not pairs:
+        return
+    by_name = {name: (pth, index) for name, pth, index in pairs}
+    if args.pth and not args.index:
+        stem = os.path.splitext(os.path.basename(args.pth))[0]
+        if stem in by_name:
+            _, args.index = by_name[stem]
+        return
+    if args.index and not args.pth:
+        for name, pth, index in pairs:
+            if os.path.abspath(index) == os.path.abspath(args.index):
+                args.pth = pth
+                return
+    preferred = os.environ.get("RVC_DEFAULT_MODEL", "").strip()
+    if preferred and preferred in by_name:
+        args.pth, args.index = by_name[preferred]
+        printt("Using model from RVC_DEFAULT_MODEL: %s", preferred)
+        return
+    pairs_by_mtime = sorted(pairs, key=lambda row: os.path.getmtime(row[1]), reverse=True)
+    name, pth, index = pairs_by_mtime[0]
+    args.pth, args.index = pth, index
+    printt("Using newest model: %s", name)
+    printt("  pth  : %s", pth)
+    printt("  index: %s", index)
 
 
 class ServerState:
@@ -112,9 +213,13 @@ class ClientSession:
         pth = merged.get("pth_path") or self.state.args.pth
         index = merged.get("index_path") or self.state.args.index
         if not pth or not os.path.exists(pth):
-            raise FileNotFoundError(f"pth not found: {pth}")
+            raise FileNotFoundError(
+                f"pth not found: {pth!r}\n{format_model_list_hint()}"
+            )
         if not index or not os.path.exists(index):
-            raise FileNotFoundError(f"index not found: {index}")
+            raise FileNotFoundError(
+                f"index not found: {index!r}\n{format_model_list_hint()}"
+            )
         vc_config = RealtimeVCConfig(
             pth_path=pth,
             index_path=index,
@@ -200,6 +305,16 @@ def build_app(state: ServerState) -> FastAPI:
     @app.get("/health")
     async def health():
         return {"status": "ok", "busy": state.busy}
+
+    @app.get("/models")
+    async def list_models():
+        pairs = discover_model_pairs()
+        return {
+            "models": [
+                {"name": name, "pth_path": pth, "index_path": index}
+                for name, pth, index in pairs
+            ]
+        }
 
     @app.websocket("/stream")
     async def stream(ws: WebSocket):
@@ -314,6 +429,30 @@ def build_app(state: ServerState) -> FastAPI:
     return app
 
 
+# Flags understood by configs.config.Config.arg_parse()
+_CONFIG_ARGV_FLAGS = frozenset(
+    {"--port", "--pycmd", "--colab", "--noparallel", "--noautoopen", "--dml"}
+)
+_CONFIG_ARGV_WITH_VALUE = frozenset({"--port", "--pycmd"})
+
+
+def _argv_for_config() -> list[str]:
+    """Keep only flags Config() understands; drop stream-server-only flags."""
+    out = [sys.argv[0]]
+    i = 1
+    while i < len(sys.argv):
+        arg = sys.argv[i]
+        if arg in _CONFIG_ARGV_FLAGS:
+            out.append(arg)
+            if arg in _CONFIG_ARGV_WITH_VALUE and i + 1 < len(sys.argv):
+                i += 1
+                out.append(sys.argv[i])
+        elif any(arg.startswith(f"{f}=") for f in _CONFIG_ARGV_WITH_VALUE):
+            out.append(arg)
+        i += 1
+    return out
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description="RVC realtime streaming server")
     parser.add_argument("--host", default="0.0.0.0", help="Bind address")
@@ -326,22 +465,58 @@ def parse_args():
     parser.add_argument(
         "--profile",
         choices=sorted(PROFILE_PRESETS.keys()),
-        default="default",
-        help="Server-side preset (telegram = low-latency for call apps)",
+        default="telegram",
+        help="Server-side preset (telegram=low-latency calls, default=higher quality)",
+    )
+    parser.add_argument(
+        "--list-models",
+        action="store_true",
+        help="List discovered voice models and exit",
     )
     return parser.parse_args()
 
 
 def main():
     args = parse_args()
-    state = ServerState(args)
-    app = build_app(state)
+    _patch_torch_load_for_fairseq()
+    if args.list_models:
+        print(format_model_list_hint())
+        return
+    resolve_default_models(args)
+    if not args.pth or not args.index:
+        printt("ERROR: no default voice model. %s", format_model_list_hint())
+        raise SystemExit(1)
+    saved_argv = sys.argv
+    sys.argv = _argv_for_config()
+    try:
+        state = ServerState(args)
+        app = build_app(state)
+    finally:
+        sys.argv = saved_argv
     printt(
         "RVC stream server on ws://%s:%d/stream (device=%s)",
         args.host,
         args.port,
         str(state.config.device),
     )
+    printt("HTTP health: http://<server-ip>:%d/health", args.port)
+    printt("HTTP models: http://<server-ip>:%d/models", args.port)
+    if args.host == "0.0.0.0":
+        printt(
+            "Remote clients: python tools/rvc_stream_client.py "
+            "--host <this-machine-public-ip> --port %d",
+            args.port,
+        )
+        printt(
+            "Allow inbound TCP %d in the host firewall / security group.",
+            args.port,
+        )
+    if args.host in ("127.0.0.1", "localhost", "::1"):
+        printt(
+            "WARNING: --host %s accepts local connections only. "
+            "Use --host 0.0.0.0 for remote clients.",
+            args.host,
+        )
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
 
 

@@ -18,22 +18,26 @@ now_dir = os.getcwd()
 sys.path.append(now_dir)
 
 import numpy as np
-import websockets
 
 from tools import stream_protocol as proto
 
 
 async def probe(args):
-    uri = f"ws://{args.host}:{args.port}/stream"
-    start_params = {"pitch": args.pitch, "index_rate": args.index_rate}
-    if args.block_time is not None:
-        start_params["block_time"] = args.block_time
-    if args.crossfade_time is not None:
-        start_params["crossfade_time"] = args.crossfade_time
+    start_params = {
+        "pitch": args.pitch,
+        "index_rate": args.index_rate,
+        "block_time": args.block_time,
+        "crossfade_time": args.crossfade_time,
+    }
     if args.f0method:
         start_params["f0method"] = args.f0method
 
-    async with websockets.connect(uri, max_size=None) as ws:
+    ws, uri = await proto.connect_stream(
+        args.host,
+        args.port,
+        allow_local_fallback=args.local_fallback,
+    )
+    try:
         await ws.send(
             proto.encode_message(
                 proto.MSG_HELLO, client="latency-probe", version=proto.PROTOCOL_VERSION
@@ -83,27 +87,35 @@ async def probe(args):
 
         await ws.send(proto.encode_message(proto.MSG_STOP))
 
-    arr = np.array(latencies)
-    print(f"Round-trip over {args.rounds} blocks:")
-    print(f"  min={arr.min():.1f} ms  median={np.median(arr):.1f} ms  max={arr.max():.1f} ms")
-    print(f"  block_time contribution ≈ {block_ms:.0f} ms (one-way processing budget)")
-    target = args.target_ms
-    if np.median(arr) > target:
-        print(f"  WARNING: median {np.median(arr):.0f} ms exceeds target {target} ms for calls")
-    else:
-        print(f"  OK: within target {target} ms for calls")
+        arr = np.array(latencies)
+        print(f"Connected via {uri}")
+        print(f"Round-trip over {args.rounds} blocks:")
+        print(f"  min={arr.min():.1f} ms  median={np.median(arr):.1f} ms  max={arr.max():.1f} ms")
+        print(f"  block_time contribution ≈ {block_ms:.0f} ms (one-way processing budget)")
+        target = args.target_ms
+        if np.median(arr) > target:
+            print(f"  WARNING: median {np.median(arr):.0f} ms exceeds target {target} ms for calls")
+        else:
+            print(f"  OK: within target {target} ms for calls")
+    finally:
+        await ws.close()
 
 
 def parse_args():
     p = argparse.ArgumentParser(description="RVC stream latency probe")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=proto.DEFAULT_PORT)
-    p.add_argument("--block-time", type=float, default=None)
-    p.add_argument("--crossfade-time", type=float, default=None)
+    p.add_argument("--block-time", type=float, default=0.2)
+    p.add_argument("--crossfade-time", type=float, default=0.06)
     p.add_argument("--f0method", default="")
     p.add_argument("--pitch", type=int, default=0)
-    p.add_argument("--index-rate", type=float, default=0.4)
+    p.add_argument("--index-rate", type=float, default=0.3)
     p.add_argument("--rounds", type=int, default=10)
+    p.add_argument(
+        "--local-fallback",
+        action="store_true",
+        help="Retry 127.0.0.1 when the requested host is unreachable (dev tunnel)",
+    )
     p.add_argument(
         "--target-ms",
         type=float,

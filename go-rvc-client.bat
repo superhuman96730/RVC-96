@@ -1,5 +1,6 @@
-@echo off
-REM Edit --host to the GPU PC's LAN IP, and device names as needed.
-REM List devices first with:  runtime\python.exe tools\rvc_stream_client.py --list-devices
-runtime\python.exe tools\rvc_stream_client.py --host 192.168.0.10 --port 8765 --output "CABLE Input" --pitch 0 --index-rate 0.4
-pause
+@echo off
+REM Client PC — set --host to the GPU server's public or LAN IP.
+REM List devices: runtime\python.exe tools\rvc_stream_client.py --list-devices
+REM Dev tunnel only: add --local-fallback
+runtime\python.exe tools\rvc_stream_client.py --host 142.160.234.215 --port 6051 --output "CABLE Input" --block-time 0.2 --crossfade-time 0.06 --pitch 0 --index-rate 0.3 --stats-interval 3
+pause

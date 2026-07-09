@@ -20,7 +20,7 @@ Un framework simple et facile à utiliser pour la conversion vocale (modificateu
 
 ------
 
-[**English**](./docs/en/README.en.md) |[ **中文简体**](./docs/cn/README.md) | [**日本語**](./docs/jp/README.ja.md) | [**한국어**](./docs/kr/README.ko.md) ([**韓國語**](./docs/kr/README.ko.han.md)) | [**Turc**](./docs/tr/README.tr.md) 
+[**English**](./docs/en/README.en.md) | [**中文简体**](./docs/cn/README.md) | [**日本語**](./docs/jp/README.ja.md) | [**Turc**](./docs/tr/README.tr.md) 
 
 Cliquez ici pour voir notre [vidéo de démonstration](https://www.bilibili.com/video/BV1pm4y1z7Gm/) !
 

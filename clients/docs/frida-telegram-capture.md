@@ -1,12 +1,12 @@
-# Frida: Telegram tgcalls 오디오 캡처 경로 조사
+# Frida: Telegram tgcalls audio capture path research
 
-Telegram 음성통화는 **tgcalls (WebRTC fork)** 로 네이티브에서 마이크를 캡처합니다. LSPosed native hook 전에 **Frida로 캡처 API를 식별**합니다.
+Telegram voice calls capture the microphone in native code via **tgcalls (WebRTC fork)**. Use **Frida to identify capture APIs** before LSPosed native hooks.
 
-## 사전 준비
+## Prerequisites
 
-- 루팅된 테스트 기기 (Magisk)
-- PC에 Frida: `pip install frida-tools`
-- `frida-server` 바이너리를 기기 ABI에 맞게 `/data/local/tmp`에 배포
+- Rooted test device (Magisk)
+- Frida on PC: `pip install frida-tools`
+- Deploy `frida-server` binary for device ABI to `/data/local/tmp`
 
 ```bash
 adb push frida-server /data/local/tmp/
@@ -14,18 +14,18 @@ adb shell chmod 755 /data/local/tmp/frida-server
 adb shell su -c /data/local/tmp/frida-server &
 ```
 
-## 1. Telegram 버전 기록
+## 1. Record Telegram version
 
 ```bash
 adb shell dumpsys package org.telegram.messenger | findstr versionName
 adb shell dumpsys package org.telegram.messenger | findstr versionCode
 ```
 
-`clients/android/inject-lsposed/src/main/assets/telegram_hooks.json` 에 항목 추가.
+Add an entry to `clients/android/inject-lsposed/src/main/assets/telegram_hooks.json`.
 
-## 2. 로드된 오디오 라이브러리 열거
+## 2. Enumerate loaded audio libraries
 
-통화 중:
+During a call:
 
 ```javascript
 // frida_scripts/list_modules.js
@@ -42,9 +42,9 @@ Java.perform(function () {
 frida -U -n org.telegram.messenger -l frida_scripts/list_modules.js
 ```
 
-**기대 모듈**: `libtgcalls.so`, `libjingle_peerconnection_so.so`, `libaaudio.so`, `libOpenSLES.so`
+**Expected modules**: `libtgcalls.so`, `libjingle_peerconnection_so.so`, `libaaudio.so`, `libOpenSLES.so`
 
-## 3. Java AudioRecord 사용 여부
+## 3. Java AudioRecord usage
 
 ```javascript
 // frida_scripts/hook_audiorecord.js
@@ -64,10 +64,10 @@ Java.perform(function () {
 });
 ```
 
-- **로그 없음** → Java 경로 미사용 → native hook 필요
-- **로그 있음** → LSPosed Java hook (PoC 3-A) 가능
+- **No logs** → Java path unused → native hook required
+- **Logs present** → LSPosed Java hook (PoC 3-A) viable
 
-## 4. AAudioStream_read 후킹
+## 4. AAudioStream_read hook
 
 ```javascript
 // frida_scripts/hook_aaudio.js
@@ -86,7 +86,7 @@ if (sym) {
 }
 ```
 
-## 5. OpenSLES Record callback
+## 5. OpenSLES record callback
 
 ```javascript
 // frida_scripts/hook_opensles.js
@@ -101,7 +101,7 @@ if (enqueue) {
 }
 ```
 
-## 6. call stack 수집 (통화 시작 직후)
+## 6. Collect call stack (right after call starts)
 
 ```javascript
 // frida_scripts/backtrace_on_read.js
@@ -109,11 +109,11 @@ if (enqueue) {
 //   console.log(Thread.backtrace(this.context, Backtracer.ACCURATE).map(DebugSymbol.fromAddress).join("\n"));
 ```
 
-스택에 `libtgcalls.so` 오프셋을 기록 → `telegram_hooks.json` native 섹션에 추가.
+Record `libtgcalls.so` offsets from the stack → add to `telegram_hooks.json` native section.
 
-## 7. 버전 매트릭스 템플릿
+## 7. Version matrix template
 
-`telegram_hooks.json` 예:
+`telegram_hooks.json` example:
 
 ```json
 {
@@ -128,16 +128,16 @@ if (enqueue) {
 }
 ```
 
-## 8. Frida → LSPosed 이관
+## 8. Frida → LSPosed migration
 
-1. Frida에서 **실제 호출되는 심볼** 확인
-2. `inject-lsposed/src/main/jni/native_hook.cpp` 에 ShadowHook/Dobby PLT hook 추가 (PoC는 stub)
-3. hook 콜백에서 `InjectRingBuffer.readBytes()` JNI 호출
-4. 동일 Telegram `version_code` 에서만 모듈 활성화
+1. Confirm **actually called symbols** in Frida
+2. Add ShadowHook/Dobby PLT hook in `inject-lsposed/src/main/jni/native_hook.cpp` (PoC is stub)
+3. In hook callback, call `InjectRingBuffer.readBytes()` via JNI
+4. Enable module only for matching Telegram `version_code`
 
-## 스크립트 위치
+## Script locations
 
-프로젝트에 PoC 스크립트 포함:
+PoC scripts in the repo:
 
 ```
 clients/android/docs/frida_scripts/
@@ -147,7 +147,7 @@ clients/android/docs/frida_scripts/
   hook_opensles.js
 ```
 
-## 주의
+## Notes
 
-- Frida 탐지: Telegram이 디버거/Frida 감지할 수 있음 → 테스트 빌드·구버전 사용
-- 조사 결과는 **기기·버전 종속**; OTA마다 재수집 필요
+- Frida detection: Telegram may detect debugger/Frida → use test builds or older versions
+- Results are **device and version specific**; re-collect after each OTA
