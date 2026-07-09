@@ -8,7 +8,7 @@ import kotlin.math.roundToInt
  */
 object StreamProtocol {
     const val PROTOCOL_VERSION = 1
-    const val DEFAULT_PORT = 6051
+    const val DEFAULT_PORT = 24375
 
     const val MSG_HELLO = "hello"
     const val MSG_CONFIG = "config"

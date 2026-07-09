@@ -15,7 +15,7 @@ import urllib.request
 import numpy as np
 
 PROTOCOL_VERSION = 1
-DEFAULT_PORT = 6051
+DEFAULT_PORT = 24375
 
 # Message types
 MSG_HELLO = "hello"  # client -> server

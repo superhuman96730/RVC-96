@@ -16,6 +16,7 @@ sys.path.append(now_dir)
 
 import PySimpleGUI as sg
 import sounddevice as sd
+import websockets
 
 from tools import stream_protocol as proto
 from tools.rvc_stream_client import AudioBridge, find_device
@@ -218,6 +219,8 @@ class StreamClientGUI:
             elif event == "status":
                 self.window["status"].update(values["status"])
             elif event == "stopped":
+                self.stop_event.clear()
+                self.thread = None
                 self.window["connect"].update(disabled=False)
                 self.window["disconnect"].update(disabled=True)
                 self.window["status"].update("idle")
@@ -300,11 +303,25 @@ class StreamClientGUI:
         self.stop_event.set()
 
     def _run(self, params):
+        if sys.platform == "win32":
+            asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
         try:
-            asyncio.run(self._client(params))
+            loop.run_until_complete(self._client(params))
         except Exception as e:
             self.window.write_event_value("status", f"error: {e}")
         finally:
+            try:
+                loop.run_until_complete(loop.shutdown_asyncgens())
+                if hasattr(loop, "shutdown_default_executor"):
+                    loop.run_until_complete(loop.shutdown_default_executor())
+            except Exception:
+                pass
+            try:
+                loop.close()
+            except Exception:
+                pass
             self.window.write_event_value("stopped", True)
 
     async def _client(self, params):
@@ -376,8 +393,14 @@ class StreamClientGUI:
                 if sender.done() or receiver.done():
                     break
                 await asyncio.sleep(0.1)
+            try:
+                await ws.close()
+            except Exception:
+                pass
             for task in (sender, receiver, stats):
                 task.cancel()
+            await asyncio.gather(sender, receiver, stats, return_exceptions=True)
+            await asyncio.sleep(0.05)
 
     async def _await_ready(self, ws):
         while True:
@@ -409,6 +432,8 @@ class StreamClientGUI:
         while not self.stop_event.is_set():
             try:
                 message = await ws.recv()
+            except (websockets.ConnectionClosed, asyncio.CancelledError):
+                break
             except Exception:
                 break
             if isinstance(message, bytes):
@@ -428,6 +453,8 @@ class StreamClientGUI:
             await asyncio.sleep(3.0)
             try:
                 await ws.send(proto.encode_message(proto.MSG_STATS))
+            except (websockets.ConnectionClosed, asyncio.CancelledError):
+                break
             except Exception:
                 break
 
